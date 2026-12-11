@@ -1,7 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'notes_provider.dart';
 
 void main() {
-  runApp(const NotesApp());
+  runApp(
+    ChangeNotifierProvider(
+      create: (context) => NotesProvider(),
+      child: const NotesApp(),
+    ),
+  );
 }
 
 class NotesApp extends StatelessWidget {
@@ -13,7 +20,7 @@ class NotesApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'Заметки',
       theme: ThemeData(
-        primarySwatch: Colors.indigo,
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo),
         useMaterial3: true,
       ),
       home: const NotesScreen(),
@@ -25,66 +32,73 @@ class NotesScreen extends StatefulWidget {
   const NotesScreen({super.key});
 
   @override
-  State createState() => _NotesScreenState();
+  State<NotesScreen> createState() => _NotesScreenState();
 }
 
-class _NotesScreenState extends State {
-  final List _notes = [];
-
+class _NotesScreenState extends State<NotesScreen> {
   final TextEditingController _textController = TextEditingController();
+  NotesProvider? _notesProvider;
 
-  int? _editingIndex;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _notesProvider?.removeListener(_onProviderChanged);
+    _notesProvider = Provider.of<NotesProvider>(context, listen: false);
+    _notesProvider?.addListener(_onProviderChanged);
+  }
+
+  void _onProviderChanged() {
+    final editingIndex = _notesProvider?.editingIndex;
+    if (editingIndex != null) {
+      final currentText = _notesProvider!.notes[editingIndex].text;
+      if (_textController.text != currentText) {
+        _textController.text = currentText;
+      }
+    } else {
+      _textController.clear();
+    }
+  }
 
   @override
   void dispose() {
+    _notesProvider?.removeListener(_onProviderChanged);
     _textController.dispose();
     super.dispose();
   }
-
-  void _saveNote() {
-    final text = _textController.text.trim();
-    if (text.isEmpty) return;
-
-    setState(() {
-      if (_editingIndex == null) {
-        _notes.add(text);
-      } else {
-        _notes[_editingIndex!] = text;
-        _editingIndex = null;
-      }
-      _textController.clear();
-    });
-  }
-
-  void _startEditing(int index) {
-    setState(() {
-      _editingIndex = index;
-      _textController.text = _notes[index];
-    });
-  }
-
-  void _cancelEditing() {
-    setState(() {
-      _editingIndex = null;
-      _textController.clear();
-    });
-  }
-
-  void _deleteNote(int index) {
-    setState(() {
-      if (_editingIndex == index) {
-        _editingIndex = null;
-        _textController.clear();
-      } else if (_editingIndex != null && _editingIndex! > index) {
-        _editingIndex = _editingIndex! - 1;
-      }
-      _notes.removeAt(index);
-    });
+  // Диалоговое окно для просмотра полного текста по onTap
+  void _showFullNoteDialog(BuildContext context, Note note) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Row(
+          children: [
+            const Text('Просмотр заметки'),
+            if (note.isImportant) ...[
+              const SizedBox(width: 8),
+              const Text('⭐️'),
+            ],
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Text(
+            note.text,
+            style: const TextStyle(fontSize: 16),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Закрыть'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final isEditing = _editingIndex != null;
+    final provider = context.watch<NotesProvider>();
+    final isEditing = provider.editingIndex != null;
 
     return Scaffold(
       appBar: AppBar(
@@ -103,19 +117,20 @@ class _NotesScreenState extends State {
                 suffixIcon: isEditing
                     ? IconButton(
                         icon: const Icon(Icons.close),
-                        onPressed: _cancelEditing,
+                        onPressed: () => context.read<NotesProvider>().cancelEditing(),
                         tooltip: 'Отмена',
                       )
                     : null,
               ),
-              maxLines: null, 
+              maxLines: null,
             ),
             const SizedBox(height: 12.0),
-
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
-                onPressed: _saveNote,
+                onPressed: () {
+                  context.read<NotesProvider>().saveNote(_textController.text);
+                },
                 icon: Icon(isEditing ? Icons.check : Icons.add),
                 label: Text(isEditing ? 'Обновить заметку' : 'Сохранить'),
                 style: ElevatedButton.styleFrom(
@@ -124,9 +139,8 @@ class _NotesScreenState extends State {
               ),
             ),
             const SizedBox(height: 20.0),
-
             Expanded(
-              child: _notes.isEmpty
+              child: provider.notes.isEmpty
                   ? const Center(
                       child: Text(
                         'Заметок пока нет',
@@ -134,26 +148,97 @@ class _NotesScreenState extends State {
                       ),
                     )
                   : ListView.builder(
-                      itemCount: _notes.length,
+                      itemCount: provider.notes.length,
                       itemBuilder: (context, index) {
-                        return Card(
-                          margin: const EdgeInsets.symmetric(vertical: 4.0),
-                          child: ListTile(
-                            title: Text(_notes[index]),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
+                        final note = provider.notes[index];
+
+                        return Dismissible(
+                          key: ObjectKey(note),
+                          // Фон при свайпе вправо (сброс важности)
+                          background: Container(
+                            color: Colors.blueGrey,
+                            alignment: Alignment.centerLeft,
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            margin: const EdgeInsets.symmetric(vertical: 4.0),
+                            child: const Row(
                               children: [
-                                IconButton(
-                                  icon: const Icon(Icons.edit, color: Colors.blue),
-                                  onPressed: () => _startEditing(index),
-                                  tooltip: 'Редактировать',
-                                ),
-                                IconButton(
-                                  icon: const Icon(Icons.delete, color: Colors.red),
-                                  onPressed: () => _deleteNote(index),
-                                  tooltip: 'Удалить',
-                                ),
+                                Icon(Icons.star_border, color: Colors.white),
+                                SizedBox(width: 8),
+                                Text('Обычная', style: TextStyle(color: Colors.white)),
                               ],
+                            ),
+                          ),
+                          // Фон при свайпе влево (удаление)
+                          secondaryBackground: Container(
+                            color: Colors.red,
+                            alignment: Alignment.centerRight,
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            margin: const EdgeInsets.symmetric(vertical: 4.0),
+                            child: const Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                Text('Удалить', style: TextStyle(color: Colors.white)),
+                                SizedBox(width: 8),
+                                Icon(Icons.delete, color: Colors.white),
+                              ],
+                            ),
+                          ),
+                          confirmDismiss: (direction) async {
+                            if (direction == DismissDirection.endToStart) {
+                              return true; // Удаляем при свайпе влево
+                            } else if (direction == DismissDirection.startToEnd) {
+                              // Снимаем важность при свайпе вправо без удаления
+                              context.read<NotesProvider>().removeImportantStatus(index);
+                              return false;
+                            }
+                            return false;
+                          },
+                          onDismissed: (direction) {
+                            if (direction == DismissDirection.endToStart) {
+                              context.read<NotesProvider>().deleteNote(index);
+                            }
+                          },
+                          child: Card(
+                            color: note.isImportant ? Colors.amber.shade100 : null,
+                            margin: const EdgeInsets.symmetric(vertical: 4.0),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () => _showFullNoteDialog(context, note),
+                              onDoubleTap: () {
+                                context.read<NotesProvider>().toggleImportant(index);
+                              },
+                              onLongPress: () {
+                                context.read<NotesProvider>().startEditing(index);
+                              },
+                              child: ListTile(
+                                leading: note.isImportant
+                                    ? const Text('⭐️', style: TextStyle(fontSize: 22))
+                                    : null,
+                                title: Text(
+                                  note.text,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      icon: const Icon(Icons.edit, color: Colors.blue),
+                                      onPressed: () {
+                                        context.read<NotesProvider>().startEditing(index);
+                                      },
+                                      tooltip: 'Редактировать',
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.delete, color: Colors.red),
+                                      onPressed: () {
+                                        context.read<NotesProvider>().deleteNote(index);
+                                      },
+                                      tooltip: 'Удалить',
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
                         );
